@@ -5,8 +5,8 @@
 use std::{cell::RefCell, sync::Arc, time::Duration};
 
 use base::{
-    Asset, AssetInfo, Assets, Chain, Indexer, Line, Network, NetworkConfig, Networked, Service,
-    Tracking, TransactionError, TransactionIndexer, WalletFactoryBroadcaster, WalletIndexer,
+    Asset, AssetInfo, Assets, Chain, DEFAULT_BATCH, Line, Network, NetworkConfig, Networked, Parts,
+    Service, Tracking, TransactionError, WalletFactoryBroadcaster,
     testing::{Broadcasts, Keys, Served, Unasked, fixtures},
 };
 use error::Context as _;
@@ -160,45 +160,40 @@ impl base::ServiceFactory for Scripted {
         } else {
             Arc::new(chain.with_line(line))
         };
-        let wallets = WalletIndexer::new(storage.indexes.clone(), chain.clone(), balances);
-        let transactions =
-            TransactionIndexer::new(storage.transaction_indexes.clone(), chain.clone(), None);
-        let indexer = Indexer::new(
-            chain,
-            storage.blocks.clone(),
-            vec![Arc::new(wallets), Arc::new(transactions)],
-            Duration::from_secs(3_600),
-        );
-        Ok(Service {
-            indexer: Arc::new(indexer),
-            wallets: WalletFactoryBroadcaster {
-                network: network(),
-                factory: Arc::new(Priced(self.script.keys.clone())),
-                broadcaster: if self.script.relay {
-                    Arc::new(Relayed {
-                        client: client.clone(),
-                        broadcasts: self.script.broadcasts.clone(),
-                    })
-                } else {
-                    self.script.broadcasts.clone()
+        Ok(Service::open(
+            storage,
+            client.clone(),
+            Parts {
+                chain,
+                wallets: WalletFactoryBroadcaster {
+                    network: network(),
+                    factory: Arc::new(Priced(self.script.keys.clone())),
+                    broadcaster: if self.script.relay {
+                        Arc::new(Relayed {
+                            client,
+                            broadcasts: self.script.broadcasts.clone(),
+                        })
+                    } else {
+                        self.script.broadcasts.clone()
+                    },
                 },
+                assets: Assets::from_iter([AssetInfo {
+                    asset: Asset::native(network()),
+                    decimals: 8,
+                    name: Some("Bitcoin".to_owned()),
+                    ticker: Some("BTC".to_owned()),
+                    display_decimals: None,
+                }]),
+                dated: None,
+                balances,
+                confirmer: None,
+                confirmations: 0,
+                tracking: self.script.tracking,
+                rates: Arc::new(Unpriced),
+                interval: Duration::from_secs(3_600),
+                batch: DEFAULT_BATCH,
             },
-            assets: Assets::from_iter([AssetInfo {
-                asset: Asset::native(network()),
-                decimals: 8,
-                name: Some("Bitcoin".to_owned()),
-                ticker: Some("BTC".to_owned()),
-                display_decimals: None,
-            }]),
-            storage: storage.clone(),
-            client,
-            dated: None,
-            balances: self.script.balances.clone(),
-            confirmer: None,
-            confirmations: 0,
-            tracking: self.script.tracking,
-            rates: Arc::new(Unpriced),
-        })
+        ))
     }
 }
 

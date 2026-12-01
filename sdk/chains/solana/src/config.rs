@@ -4,8 +4,8 @@
 use std::{sync::Arc, time::Duration};
 
 use base::{
-    Asset, AssetInfo, AssetKind, Assets, FeeRateProviderCached, Indexer, NetworkConfig, Service,
-    Storage, Tracking, TransactionIndexer, WalletFactoryBroadcaster, WalletIndexer,
+    Asset, AssetInfo, AssetKind, Assets, FeeRateProviderCached, NetworkConfig, Parts, Service,
+    Storage, Tracking, WalletFactoryBroadcaster,
 };
 use error::{Context as _, Error, Kind, ResultExt as _, Wrap as _, ensure};
 use serde::Deserialize;
@@ -338,43 +338,28 @@ impl base::ServiceFactory for Factory {
         config.validate()?;
         let rpc = Client::new(Arc::clone(&client), config.native());
         let chain = Arc::new(self.chain(&rpc));
-        let wallets = WalletIndexer::new(
-            Arc::clone(&storage.indexes),
-            chain.clone(),
-            Some(chain.clone()),
-        );
-        let transactions = TransactionIndexer::new(
-            Arc::clone(&storage.transaction_indexes),
-            chain.clone(),
-            Some(chain.clone()),
-        );
-        let indexer = Arc::new(
-            Indexer::new(
-                chain.clone(),
-                Arc::clone(&storage.blocks),
-                vec![Arc::new(wallets), Arc::new(transactions)],
-                Duration::from_millis(config.interval_ms),
-            )
-            .with_batch(config.batch),
-        );
         let factory = self.wallets(&rpc, Arc::clone(&storage.holdings));
         let rates = Arc::clone(&factory.fees.rates);
-        Ok(Service {
-            indexer,
-            wallets: WalletFactoryBroadcaster {
-                network: (&config.native()).into(),
-                factory: Arc::new(factory),
-                broadcaster: Arc::new(rpc),
-            },
-            assets: config.assets(),
-            storage: storage.clone(),
+        Ok(Service::open(
+            storage,
             client,
-            dated: Some(chain.clone()),
-            balances: Some(chain.clone()),
-            confirmer: Some(chain),
-            confirmations: config.confirmations,
-            tracking: config.tracking,
-            rates,
-        })
+            Parts {
+                chain: chain.clone(),
+                wallets: WalletFactoryBroadcaster {
+                    network: (&config.native()).into(),
+                    factory: Arc::new(factory),
+                    broadcaster: Arc::new(rpc),
+                },
+                assets: config.assets(),
+                dated: Some(chain.clone()),
+                balances: Some(chain.clone()),
+                confirmer: Some(chain),
+                confirmations: config.confirmations,
+                tracking: config.tracking,
+                rates,
+                interval: Duration::from_millis(config.interval_ms),
+                batch: config.batch,
+            },
+        ))
     }
 }

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::{
     Balances, BlockStore, Chained, Confirmer, Indexer, Next, TransactionIndexStore,
-    TransactionIndexer, WalletIndexStore, WalletIndexer,
+    WalletIndexStore,
 };
 
 /// An indexer over `chain` into `stores`, both kinds of index, at interval
@@ -19,11 +19,15 @@ pub fn indexer<S>(
 where
     S: BlockStore + WalletIndexStore + TransactionIndexStore + 'static,
 {
-    let chain: Arc<dyn Chained> = Arc::new(chain);
-    let wallets = WalletIndexer::new(stores.clone(), chain.clone(), balances);
-    let transactions = TransactionIndexer::new(stores.clone(), chain.clone(), confirmer);
-    let parts: Vec<Arc<dyn crate::Indexes>> = vec![Arc::new(wallets), Arc::new(transactions)];
-    Indexer::new(chain, stores, parts, Duration::ZERO)
+    Indexer::both(
+        Arc::new(chain),
+        stores.clone(),
+        stores.clone(),
+        stores,
+        balances,
+        confirmer,
+        Duration::ZERO,
+    )
 }
 
 /// Steps `indexer` until it is idle.

@@ -8,7 +8,10 @@ use std::{
 
 use tracing::Instrument as _;
 
-use crate::{BlockHeader, BlockStore, Chained, Kept, Network, Networked, NotServed, Skipped};
+use crate::{
+    Balances, BlockHeader, BlockStore, Chained, Confirmer, Kept, Network, Networked, NotServed,
+    Skipped, TransactionIndexStore, TransactionIndexer, WalletIndexStore, WalletIndexer,
+};
 
 /// Blocks fetched per step unless [`Indexer::with_batch`] says otherwise.
 pub const DEFAULT_BATCH: u64 = 100;
@@ -136,6 +139,30 @@ impl Indexer {
             batch: DEFAULT_BATCH,
             stats: StatsWithMutex::default(),
         }
+    }
+
+    /// Over `chain`, both kinds of index: wallet indexes in `indexes`,
+    /// settled with `balances` (`None`: they jump), and transaction indexes
+    /// in `transactions`, settled with `confirmer` (`None`: they are given
+    /// up).
+    #[must_use]
+    pub fn both(
+        chain: Arc<dyn Chained>,
+        blocks: Arc<dyn BlockStore>,
+        indexes: Arc<dyn WalletIndexStore>,
+        transactions: Arc<dyn TransactionIndexStore>,
+        balances: Option<Arc<dyn Balances>>,
+        confirmer: Option<Arc<dyn Confirmer>>,
+        interval: Duration,
+    ) -> Self {
+        let wallets = WalletIndexer::new(indexes, Arc::clone(&chain), balances);
+        let transactions = TransactionIndexer::new(transactions, Arc::clone(&chain), confirmer);
+        Self::new(
+            chain,
+            blocks,
+            vec![Arc::new(wallets), Arc::new(transactions)],
+            interval,
+        )
     }
 
     /// How long to wait between steps once at the tip.

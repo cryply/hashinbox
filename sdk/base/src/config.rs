@@ -7,8 +7,9 @@ use std::{fmt, sync::Arc, time::Duration};
 use serde_json::Value;
 
 use crate::{
-    Assets, Balances, BlockStore, Chain, Confirmer, Dated, FeeRateProvider, Holdings, Indexer,
-    InputStore, Network, TransactionIndexStore, WalletFactoryBroadcaster, WalletIndexStore,
+    Assets, Balances, BlockStore, Chain, Chained, Confirmer, Dated, FeeRateProvider, Holdings,
+    Indexer, InputStore, Network, TransactionIndexStore, WalletFactoryBroadcaster,
+    WalletIndexStore,
 };
 
 /// One network as an application stores it, whatever its chain: the facts
@@ -118,6 +119,69 @@ pub struct Service {
     /// The network's fee rate, cached: the one every builder and the
     /// estimator of [`Self::wallets`] price with.
     pub rates: Arc<dyn FeeRateProvider>,
+}
+
+/// What a chain supplies to build its [`Service`]. What the chain can
+/// answer beyond blocks (`dated`, `balances`, `confirmer`) is said once
+/// here: the indexers and the service both take it from this, so they
+/// cannot disagree.
+pub struct Parts {
+    /// Reads the network's blocks.
+    pub chain: Arc<dyn Chained>,
+    /// Makes the network's wallets and broadcasts their transactions.
+    pub wallets: WalletFactoryBroadcaster,
+    /// The native currency and every configured token.
+    pub assets: Assets,
+    /// Finds blocks by time; `None` where the chain cannot.
+    pub dated: Option<Arc<dyn Dated>>,
+    /// Reads a balance at a final block: wallet indexes settle with it;
+    /// `None` where the chain cannot.
+    pub balances: Option<Arc<dyn Balances>>,
+    /// Tells whether a transaction was mined: transaction indexes settle
+    /// with it; `None` where the chain cannot.
+    pub confirmer: Option<Arc<dyn Confirmer>>,
+    /// Positions a block needs below the tip to count as confirmed.
+    pub confirmations: u64,
+    /// How its sent payments are checked and bumped.
+    pub tracking: Tracking,
+    /// The network's fee rate, cached.
+    pub rates: Arc<dyn FeeRateProvider>,
+    /// How long the indexer waits between steps once at the tip.
+    pub interval: Duration,
+    /// Blocks the indexer reads per step.
+    pub batch: u64,
+}
+
+impl Service {
+    /// The service of `parts` over `storage` and `client`: an [`Indexer`]
+    /// with both kinds of index, settled with the chain's `balances` and
+    /// `confirmer`.
+    #[must_use]
+    pub fn open(storage: &Storage, client: Arc<dyn rpc::Client>, parts: Parts) -> Self {
+        let indexer = Indexer::both(
+            parts.chain,
+            Arc::clone(&storage.blocks),
+            Arc::clone(&storage.indexes),
+            Arc::clone(&storage.transaction_indexes),
+            parts.balances.clone(),
+            parts.confirmer.clone(),
+            parts.interval,
+        )
+        .with_batch(parts.batch);
+        Self {
+            indexer: Arc::new(indexer),
+            wallets: parts.wallets,
+            assets: parts.assets,
+            storage: storage.clone(),
+            client,
+            dated: parts.dated,
+            balances: parts.balances,
+            confirmer: parts.confirmer,
+            confirmations: parts.confirmations,
+            tracking: parts.tracking,
+            rates: parts.rates,
+        }
+    }
 }
 
 /// How a chain's sent payments are checked and bumped (design 084), from

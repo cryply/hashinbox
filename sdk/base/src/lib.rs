@@ -36,7 +36,7 @@ pub use block::{
 pub use cache::Cache;
 pub use chain::Chain;
 pub use config::{
-    AssetConfig, AssetKind, NetworkConfig, Service, ServiceFactory, Storage, Tracking,
+    AssetConfig, AssetKind, NetworkConfig, Parts, Service, ServiceFactory, Storage, Tracking,
 };
 pub use container::{Container, Simple, Transport};
 pub use decimal::Decimal;
