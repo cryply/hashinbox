@@ -1,6 +1,9 @@
 # 092: The funds check counts only what a transaction pays
 
-Status: proposed (doc only). It fixes `docs/issues.md` item 5.
+Status: built (2026-12-02). It fixed `docs/issues.md` item 5. The function is
+`transaction::db::insert_pending` now (`save_pending` below); the test is
+`a_self_send_holds_what_it_sends_so_a_second_one_is_refused_short` in
+`apps/server/tests/storage.rs`.
 
 ## Problem
 
@@ -67,3 +70,17 @@ In `apps/server/tests/check.rs` style:
 - a wallet with 0.0484 sends two self-sends of 0.03;
 - the first is recorded and the second refused as short;
 - `balance_confirmed_spendable` never goes below 0.
+
+## As built
+
+- **A send with change (Bitcoin) is not unchanged:** its change is an incoming leg on the sender's
+  own index, so the check now takes the whole input, as the view already did.
+  - Every input confirmed: accepted, as before.
+  - An input mined above the confirmed line: refused as short. Before, it was accepted and spendable
+    went negative (6 confirmed and a fresh coin of 10 spent with change: 6 became -4), the same
+    disagreement as item 5.
+- **Follow-up, not in this change:** the Bitcoin builder picks coins largest first, confirmed or not
+  (`sdk/chains/bitcoin/src/builder.rs`, `coins`). A fresh large coin is then picked before confirmed
+  ones that could pay, and the send is refused until it confirms. Picking confirmed coins first
+  would avoid that.
+- Test: `a_send_with_change_takes_its_whole_input` in `apps/server/tests/storage.rs`.

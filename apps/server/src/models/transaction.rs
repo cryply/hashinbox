@@ -295,10 +295,11 @@ pub(crate) mod db {
     ///
     /// # Errors
     ///
-    /// [`Refused`] when a wallet index it takes from (every leg counts,
-    /// kept or not) is not kept, or cannot spend what it takes beyond what
-    /// is in flight (the write rolls back, the row with it); when a value
-    /// does not decode or the write fails.
+    /// [`Refused`] when a wallet index it takes from (every outgoing leg
+    /// counts, kept or not; an incoming one pays for nothing) is not kept,
+    /// or cannot spend what it takes beyond what is in flight (the write
+    /// rolls back, the row with it); when a value does not decode or the
+    /// write fails.
     pub(crate) async fn insert_pending(
         conn: &mut Conn,
         transaction: &mut Transaction,
@@ -315,12 +316,20 @@ pub(crate) mod db {
                 return Ok(());
             }
             // Checked before its own legs count, in one read over its indexes;
-            // failing rolls the write back.
+            // failing rolls the write back. What each index pays: its
+            // outgoing legs only (value and fee), as the spendable view
+            // counts them. An incoming leg on the same index (a send to
+            // oneself) arrives only once the transaction ran, so it backs
+            // nothing; it still keeps its index in the read below.
             let mut takes = BTreeMap::<String, Decimal>::new();
             for leg in &transaction.legs {
-                *takes
+                let take = takes
                     .entry(leg.wallet_index_id.clone().into())
-                    .or_insert_with(Decimal::zero) += leg.signed()?;
+                    .or_insert_with(Decimal::zero);
+                let signed = leg.signed()?;
+                if signed < Decimal::zero() {
+                    *take += signed;
+                }
             }
             let ours: BTreeMap<String, wallet_index::db::Spending> =
                 wallet_index::db::find_spending(conn, takes.keys().collect())

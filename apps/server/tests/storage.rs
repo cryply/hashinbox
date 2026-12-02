@@ -621,13 +621,17 @@ pub(super) async fn confirm(db: &Db, tip: u64) {
 
 /// Records `transaction` as pending, as the queued broadcaster does.
 pub(super) async fn record(db: &Db, transaction: &Transaction) {
+    try_record(db, transaction).await.unwrap();
+}
+
+/// The same, or why it is not kept.
+async fn try_record(db: &Db, transaction: &Transaction) -> error::Result<()> {
     let mut conn = db.conn().await.unwrap();
     let mut pending = crate::models::transaction::Transaction::try_from(transaction).unwrap();
     dsql::begin(&mut conn, async |tx| {
         crate::models::transaction::db::insert_pending(tx, &mut pending, 0).await
     })
     .await
-    .unwrap();
 }
 
 #[tokio::test]
@@ -1615,6 +1619,141 @@ async fn two_pending_sends_of_one_index_land_in_the_totals() {
             }
         }
     }
+}
+
+/// A send to oneself holds what it sends until it lands (design 092): what
+/// comes back arrives only once it ran, so it backs nothing before. Of two
+/// the balance backs one of, the second is refused, and what the sender can
+/// spend never goes below zero; a send to another wallet is checked as before.
+#[tokio::test]
+async fn a_self_send_holds_what_it_sends_so_a_second_one_is_refused_short() {
+    use crate::models::transaction::Refused;
+    let network = network();
+    let alice = "bitcoin.regtest.alice.native";
+    let (storage, db, directory) = seeded().await;
+    for name in ["alice", "bob"] {
+        watch(&storage, &address(&network, name), 0).await;
+    }
+    let funding = payment(&network, "f", "alice", 6, None);
+    BlockStore::insert(
+        &storage,
+        &run(&network, vec![block(&network, 0, 0, vec![funding])]),
+    )
+    .await
+    .unwrap();
+    confirm(&db, 0).await;
+    let to_self = |txid: &str, spent: u32| {
+        let legs = send(&network, "alice", "alice", 3, 1, coin(&network, "f", spent));
+        let mut transaction = mined(&network, txid, 0, legs);
+        transaction.state = TransactionState::Pending;
+        transaction.order = None;
+        transaction
+    };
+    let spendable = |db: Db| async move {
+        let mut conn = db.conn().await.unwrap();
+        let network = super::support::scripted::network();
+        let ids = [alice.to_owned()];
+        crate::models::wallet_index::db::find_by_ids(&mut conn, &network, &ids, 9)
+            .await
+            .unwrap()[alice]
+            .spendable()
+            .unwrap()
+    };
+    // 3 and its fee of 1 out; the 3 back in backs nothing yet.
+    record(&db, &to_self("s1", 3)).await;
+    assert_eq!(spendable(db.clone()).await, Decimal::from(2));
+    let refused = try_record(&db, &to_self("s2", 4)).await;
+    let refused = refused.expect_err("2 left, 4 needed");
+    assert!(
+        matches!(refused.find::<Refused>(), Some(Refused::Short)),
+        "{refused:#}"
+    );
+    assert_eq!(rows(&directory, "s2").await, (vec![], vec![]), "not kept");
+    assert_eq!(spendable(db.clone()).await, Decimal::from(2));
+    // To bob: 1 and its fee of 1, all that is left.
+    record(&db, &pending_send(&network, "p", 1, 1)).await;
+    assert_eq!(spendable(db.clone()).await, Decimal::zero());
+}
+
+/// A send with change (a UTXO chain) takes its whole input: the change is
+/// an incoming leg on the sender's own index, so it backs nothing before it
+/// lands. A confirmed input backs it; one mined above the confirmed line
+/// does not, and what the sender can spend stays at or above zero.
+#[tokio::test]
+async fn a_send_with_change_takes_its_whole_input() {
+    use crate::models::transaction::Refused;
+    let network = network();
+    let alice = "bitcoin.regtest.alice.native";
+    let (storage, db, _directory) = seeded().await;
+    for name in ["alice", "bob"] {
+        watch(&storage, &address(&network, name), 0).await;
+    }
+    let funding = payment(&network, "f", "alice", 6, None);
+    BlockStore::insert(
+        &storage,
+        &run(&network, vec![block(&network, 0, 0, vec![funding])]),
+    )
+    .await
+    .unwrap();
+    confirm(&db, 0).await;
+    // Spends the coin of `value` whole, as Bitcoin's legs are: 1 to bob, the
+    // rest less a fee of 1 back to alice as a new coin.
+    let with_change = |txid: &str, spent: Coin, value: u64| {
+        let received = |to: &str, amount: u64, vout: u32| Leg::Received {
+            address: address(&network, to),
+            asset: native(&network),
+            amount: Decimal::from(amount),
+            coin: Some(coin(&network, txid, vout)),
+        };
+        let legs = vec![
+            received("bob", 1, 0),
+            received("alice", value - 2, 1),
+            Leg::Spent {
+                address: address(&network, "alice"),
+                asset: native(&network),
+                amount: Decimal::from(value - 1),
+                coin: Some(spent),
+            },
+            Leg::Fee {
+                address: address(&network, "alice"),
+                asset: native(&network),
+                amount: Decimal::from(1_u64),
+            },
+        ];
+        let mut transaction = mined(&network, txid, 0, legs);
+        transaction.state = TransactionState::Pending;
+        transaction.order = None;
+        transaction
+    };
+    let spendable = |db: Db| async move {
+        let mut conn = db.conn().await.unwrap();
+        let network = super::support::scripted::network();
+        let ids = [alice.to_owned()];
+        crate::models::wallet_index::db::find_by_ids(&mut conn, &network, &ids, 9)
+            .await
+            .unwrap()[alice]
+            .spendable()
+            .unwrap()
+    };
+    // The confirmed coin of 6: all of it is held until the change lands.
+    record(&db, &with_change("a", coin(&network, "f", 0), 6)).await;
+    assert_eq!(spendable(db.clone()).await, Decimal::zero());
+    assert_eq!(forget(&db, "a", Why::Refused).await, 1);
+    // A coin of 10 mined in block 1, above the confirmed line (block 0).
+    let fresh = payment(&network, "g", "alice", 10, None);
+    BlockStore::insert(
+        &storage,
+        &run(&network, vec![block(&network, 1, 0, vec![fresh])]),
+    )
+    .await
+    .unwrap();
+    let refused = try_record(&db, &with_change("b", coin(&network, "g", 0), 10)).await;
+    let refused = refused.expect_err("6 confirmed, 10 taken");
+    assert!(
+        matches!(refused.find::<Refused>(), Some(Refused::Short)),
+        "{refused:#}"
+    );
+    assert_eq!(spendable(db.clone()).await, Decimal::from(6));
 }
 
 /// A chain block as a model, no database: transactions by order, each leg

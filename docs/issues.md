@@ -54,7 +54,6 @@ No P1 is open.
 | # | P | one line |
 |---|---|---|
 | 3 | P2 | The block reader reads blocks no index needs (an optimisation) |
-| 5 | P2 | The self-send funds check is too loose: spendable goes negative, a nonce can stick |
 | 6 | P2 | Off-curve recipient, send to self and over-balance get 202, then fail [A3] |
 | 7 | P2 | A token send over the balance fails `invalid` instead of `insufficient-funds` |
 | 8 | P2 | The UI send dialog can wait forever [U3] |
@@ -92,19 +91,6 @@ No P1 is open.
 ---
 
 ## P2: money safety and stuck payments
-
-### 5. The self-send funds check is too loose. P2
-- **What:** two 0.03 ETH self-sends with 0.0484 spendable were both accepted;
-  `balance_confirmed_spendable` read −0.0116 ETH for about 3 minutes, and every other send from
-  that wallet was refused meanwhile.
-- **Cause:** `save_pending` nets each index's legs (`models/transaction.rs:316-334`), so a self-send
-  needs only its fee. The view subtracts the outgoing leg and ignores the incoming one
-  (`init.sql:283-324`).
-- **Risk:** on Ethereum a transaction needs value plus fee when it runs. If another spend takes the
-  balance below that, the self-send sticks at its nonce and blocks every later nonce until a cancel
-  lands.
-- **Fix:** count only outgoing legs in the check, as the view does. Design:
-  `docs/design/092-self-send-funds-check.md`.
 
 ### 6. Some send errors only show after a 202. P2 · [A3]
 - **What:** the API accepts these, and the job fails moments later:
