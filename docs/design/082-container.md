@@ -346,3 +346,16 @@ None.
 - The server's scripted test chain gets its script through a thread-local, since `F::new` takes only the stored config. The suite maps each test chain to its reader and factory (`support::Served`).
 - The handler switch to `verify` and `Networks::load` landed with step 4: the old path (`payments::Nodes`, `connect`) had no transport left to drive. Node state in the API came with it, and step 5 added the network tab, the OpenAPI and the UI types.
 - Steps 2 and 3 ran on interim code removed in step 6: `payments` kept `Nodes` and a `Swap`-based `Swapped` transport until the server's transport replaced them.
+
+## 11. Later changes
+
+- 2026-12-01, `Service::open` (a `base` change, so it needs approval as in section 6). Every chain's
+  `ServiceFactory::service` built the wallet indexer, the transaction indexer, the `Indexer` over
+  both and the `Service` by hand, and gave `balances` and `confirmer` twice: once to its indexer,
+  once to its `Service`, with nothing keeping the two equal. `base::Parts` is what a chain
+  supplies; `Service::open(storage, client, parts)` builds both indexes and the service from it,
+  so each capability is given once. `Indexer::both` builds an indexer over both kinds of index;
+  `testing::indexer` uses it, the server's scripted chain uses `Service::open`. A chain's
+  `service` keeps only what is its own: the RPC client, the chain, the wallet factory, assets,
+  rates, confirmations and tracking. Behaviour stays the same: Bitcoin still reports
+  `confirmation_depth - 1`, Tron keeps its estimator as the rate provider.
